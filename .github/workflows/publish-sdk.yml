@@ -1,18 +1,10 @@
-name: Publish (GitHub Packages canonical + optional npmjs mirror)
-
-# GitHub Packages is the canonical registry for the @hew-lang scope. npmjs is an
-# optional mirror, published only when `mirror_npm` is enabled.
+name: Publish SDK to GitHub Packages
 
 on:
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Run packaging checks without publishing"
-        required: true
-        default: true
-        type: boolean
-      mirror_npm:
-        description: "Also mirror this release to npmjs"
         required: true
         default: true
         type: boolean
@@ -77,56 +69,3 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm publish --registry https://npm.pkg.github.com
-
-  mirror-npm:
-    name: Mirror to npmjs (as needed)
-    needs: publish-github-packages
-    if: ${{ inputs.mirror_npm }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
-
-      - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org/
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Validate SDK package
-        run: |
-          npm run typecheck:sdk
-          npm run test:sdk
-
-      - name: Check whether version is already published
-        id: guard
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION="$(node -p "require('./package.json').version")"
-          if npm view "@hew-lang/playground-client@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
-            echo "Version ${VERSION} already on npmjs; skipping real publish."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Dry-run publish
-        if: ${{ inputs.dry_run }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --dry-run --registry https://registry.npmjs.org/
-
-      - name: Publish to npmjs
-        if: ${{ !inputs.dry_run && steps.guard.outputs.exists == 'false' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --registry https://registry.npmjs.org/
