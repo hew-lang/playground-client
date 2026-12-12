@@ -7,7 +7,7 @@ Lightweight TypeScript client for the Hew Playground API.
 Install the compiled archive from the versioned public release:
 
 ```bash
-npm install https://github.com/hew-lang/playground-client/releases/download/v0.4.2/hew-lang-playground-client-0.4.2.tgz
+npm install https://github.com/hew-lang/playground-client/releases/download/v0.4.3/hew-lang-playground-client-0.4.3.tgz
 ```
 
 The archive includes JavaScript and TypeScript declarations. It needs no GitHub
