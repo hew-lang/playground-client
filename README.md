@@ -7,7 +7,7 @@ Lightweight TypeScript client for the Hew Playground API.
 Install the compiled archive from the versioned public release:
 
 ```bash
-npm install https://github.com/hew-lang/playground-client/releases/download/v0.4.4/hew-lang-playground-client-0.4.4.tgz
+npm install https://github.com/hew-lang/playground-client/releases/download/v0.5.0/hew-lang-playground-client-0.5.0.tgz
 ```
 
 The archive includes JavaScript and TypeScript declarations. It needs no GitHub
@@ -60,18 +60,61 @@ natively. Admitted `RunResponse` payloads (HTTP 200) always report
 `execution_mode: "native"`; `execution_mode` is absent when validation or
 control-plane admission rejected the request.
 
-For local browser execution, use `@hew-lang/playground-sandbox`. Its compiler
-and VM report capability refusals explicitly. Upgrade those two local engine
-packages together; they do not change the remote compiler selected by this HTTP
-client. Await both clients' `run()` calls and display compiler-authored errors,
-notes and suggestions without translating them into a different set of
-diagnostic rules.
+To run a program in the page instead, see [Run in the browser](#run-in-the-browser).
+Await `run()` and display compiler-authored errors, notes and suggestions
+without translating them into a different set of diagnostic rules.
 
 ## Runtime requirements
 
 - Works in modern browsers.
 - Works in Node.js when `fetch` is available globally.
 - For older runtimes or custom transport, pass your own `fetch` implementation in the client options.
+
+## Run in the browser
+
+`@hew-lang/playground-client/browser` compiles on the server and runs the
+result in the page, on a worker. The program never runs on the server. It needs
+a server with compiler 0.15.0 or later, and `@hew-lang/wasm-host`:
+
+```ts
+import { runInWorker } from '@hew-lang/wasm-host';
+import HostWorker from '@hew-lang/wasm-host/worker?worker'; // Vite
+import { HewPlaygroundClient } from '@hew-lang/playground-client';
+import { HewBrowserRunner } from '@hew-lang/playground-client/browser';
+
+const runner = new HewBrowserRunner({
+  client: new HewPlaygroundClient('https://livecode-v1.hew.sh'),
+  runInWorker,
+  createWorker: () => new HostWorker(),
+});
+
+void runner.prepare(); // optional: download the runtime before the first run
+const result = await runner.run('fn main() { println("hi"); }');
+console.log(result.success ? result.stdout : result.failure);
+```
+
+- The first run downloads the Hew runtime, about 1.3 MB. The browser keeps it
+  until the server moves to another compiler version.
+- `status` says how a run ended: `ok`, `compile_error`, `failed` (a panic or a
+  nonzero exit status), `trapped`, `time_limit`, `output_limit` or `cancelled`.
+  `failure` explains anything but `ok` in plain text.
+- A run repeats exactly: its clock is virtual and its randomness is seeded.
+  Pass `seed` to change it, or `live: true` for the real clock and fresh
+  randomness. `stdin` and `files` supply input, and `signal` stops a run.
+- `run()` throws when the server cannot be reached or refuses the request.
+
+`isNativeOnly(result)` tells a program that uses something browsers lack, such
+as sockets, from one with a mistake; offer `client.run()` for it.
+
+Without the runner, `client.compile(source)` returns the module and
+`client.runtimeUrl(version)` the address of the runtime it needs.
+
+### Develop against a local compiler
+
+`npx hew-playground-dev-server --hew /path/to/hew` serves the compile, runtime,
+test and version endpoints on `http://localhost:3030` from an installed Hew
+0.15.0 or later. It runs tests without a sandbox, so it accepts only pages
+served from your own machine.
 
 ## Client construction
 
@@ -155,6 +198,13 @@ fn adds() {
 console.log(report.success, report.passed, report.failed);
 ```
 
+Every deterministic test runs under a seed, which its `report.seed` records.
+Pass that string back as `seed` to repeat the run.
+
+`describeTest(result)` turns one finished test into a message and output ready
+to show. `compile_error` carries the compiler's report when the source did not
+compile.
+
 ### Constructor options
 
 | Option | Type | Description |
@@ -162,7 +212,7 @@ console.log(report.success, report.passed, report.failed);
 | `baseUrl` | `string` | Base URL of the playground server. |
 | `fetch` | `PlaygroundFetch` | Optional custom fetch implementation. |
 | `headers` | `PlaygroundHeadersInit` | Optional default headers added to every request. |
-| `compilerVersion` | `string \| null` | Optional `compiler_version` sent on every `run()` and `test()`. Omit it or pass `null` to use the server default. |
+| `compilerVersion` | `string \| null` | Optional `compiler_version` sent on every `run()`, `compile()` and `test()`. Omit it or pass `null` to use the server default. |
 
 ## API overview
 
@@ -172,6 +222,8 @@ The client mirrors the HTTP API with typed methods:
 | --- | --- |
 | `health()` | Checks worker readiness (`GET /api/health`). |
 | `run(sourceOrRequest)` | Compiles and runs Hew source code. Pass a string for defaults, or a `RunRequest` object to set `compiler_version` and `execution_mode`. |
+| `compile(sourceOrRequest)` | Builds a program for the browser without running it (`POST /api/compile`). |
+| `runtimeUrl(version)` | The address of the runtime a compiled module needs. |
 | `test(sourceOrRequest)` | Discovers or runs Hew `#[test]` functions (`POST /api/test`) and parses the NDJSON event stream into a `TestResponse`. |
 | `listVersions()` | Lists available compiler versions and the server default. |
 | `listExamples()` | Lists built-in example programs plus capability metadata. |
@@ -181,6 +233,7 @@ The client mirrors the HTTP API with typed methods:
 The package exports these request/response types:
 
 - `ExecutionMode`, `RunRequest`, `RunResponse`
+- `CompileRequest`, `CompileResponse`, `CompileDiagnostic`, `CompileDiagnosticSpan`
 - `TestRequest`, `TestResponse`, `TestEvent`, `TestOutcome`, `TestReport`, `TestReportSite`, `TestReportAssertion`
 - `TestDiscoveredEvent`, `TestRunStartedEvent`, `TestFileCompiledEvent`, `TestStartedEvent`, `TestFinishedEvent`, `TestRunFinishedEvent`, `TestErrorEvent`
 - `Example`, `ExampleCapabilities`, `BrowserExampleCapability`, `WasiExampleCapability`
@@ -224,6 +277,7 @@ the snippet.
 
 - `openapi.json` — machine-readable HTTP API specification.
 - `hew-playground-client.ts` — canonical single-file SDK source if you want to vendor the client directly.
+- `hew-browser-runner.ts` — source of the browser runner.
 
 For a local checkout of this repository, you can swap the import path to `./hew-playground-client`.
 

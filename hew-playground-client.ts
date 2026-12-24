@@ -8,8 +8,8 @@ export interface RunRequest {
   compiler_version?: string | null;
   /** Request a specific execution lane. `"native"` is the default. `"wasm"`
    *  remains accepted for compatibility, but the server rejects it with HTTP
-   *  422 and never falls back to native execution. Use `@hew-lang/playground-sandbox`
-   *  for local browser execution. */
+   *  422 and never falls back to native execution. Use `compile()` or
+   *  `@hew-lang/playground-client/browser` to run a program in the page. */
   execution_mode?: ExecutionMode;
 }
 
@@ -28,6 +28,53 @@ export interface RunResponse {
   execution_mode?: 'native';
 }
 
+export interface CompileRequest {
+  source: string;
+  /** Request a specific compiler version, 0.15.0 or later. Overrides the
+   *  client-wide `compilerVersion`. Pass `null` to select the newest compiler
+   *  that can build browser modules even when the client pins a version. */
+  compiler_version?: string | null;
+}
+
+/** Lines and columns count from 1; zero marks a diagnostic with no place in the source. */
+export interface CompileDiagnosticSpan {
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+  start_byte: number;
+  end_byte: number;
+}
+
+/** One diagnostic of `hew build --format json`. */
+export interface CompileDiagnostic {
+  code: string;
+  severity: 'error' | 'warning';
+  /** `program.hew` for the submitted source. */
+  file: string;
+  span: CompileDiagnosticSpan;
+  message: string;
+  notes: { message: string; file?: string; span?: CompileDiagnosticSpan }[];
+  help: string[];
+  [key: string]: unknown;
+}
+
+export interface CompileResponse {
+  /** Whether `module` is present. */
+  success: boolean;
+  /** Base64-encoded WebAssembly side module. Run it with
+   *  `@hew-lang/wasm-host` and the runtime at `runtimeUrl(compiler_version)`. */
+  module?: string;
+  /** Errors when compilation failed, and warnings either way. */
+  diagnostics: CompileDiagnostic[];
+  /** A failure that no diagnostic explains, such as a timeout. */
+  error?: string;
+  compiler_version?: string;
+  /** Time the compiler took; 0 for a cached result. */
+  elapsed_ms: number;
+  cached: boolean;
+}
+
 export interface TestRequest {
   source: string;
   /** Request a specific compiler version (e.g. `"0.14.0"`). Overrides the
@@ -39,6 +86,9 @@ export interface TestRequest {
   /** Run only this single bare test identifier (e.g. from `entry.identity.split('::').pop()`
    *  on a discovery result; disallowed when `list_only` is true). */
   test?: string;
+  /** Seed for every deterministic test, as a decimal string: pass an earlier
+   *  `report.seed` to repeat that run (disallowed when `list_only` is true). */
+  seed?: string;
 }
 
 export type TestOutcome = 'passed' | 'failed' | 'ignored';
@@ -147,6 +197,8 @@ export interface TestResponse {
   failed: number;
   /** Count of ignored tests from `run_finished` (or `test_finished` fallback). */
   ignored: number;
+  /** The compiler's report when the source did not compile. */
+  compile_error?: string;
   /** Stream error message when an `{"event":"error"}` line terminated the stream. */
   error?: string;
 }
@@ -230,7 +282,7 @@ export interface PlaygroundClientOptions {
   fetch?: PlaygroundFetch;
   headers?: PlaygroundHeadersInit;
   /** Default compiler version sent as `compiler_version` in the request body
-   *  on every `run()` and `test()` call. Can be overridden per-request via
+   *  on every `run()`, `compile()` and `test()` call. Can be overridden per-request via
    *  `compiler_version`. Omit this option or pass `null` to let the server
    *  choose its default version. */
   compilerVersion?: string | null;
@@ -296,6 +348,22 @@ export class HewPlaygroundClient {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  /** Build a program for the browser without running it. Compile errors
+   *  resolve with `success: false`. */
+  async compile(request: CompileRequest | string): Promise<CompileResponse> {
+    const { source, compiler_version } = normalizeRunRequest(request, this.compilerVersion);
+    return this.requestJson<CompileResponse>('POST /api/compile', '/api/compile', {
+      method: 'POST',
+      body: JSON.stringify({ source, compiler_version }),
+    });
+  }
+
+  /** Where to download the runtime that a compiler's browser modules link
+   *  against. Browsers cache it for good. */
+  runtimeUrl(compilerVersion: string): string {
+    return this.url(`/api/runtime/${encodeURIComponent(compilerVersion)}`);
   }
 
   async test(request: TestRequest | string): Promise<TestResponse> {
@@ -390,6 +458,38 @@ export function createHewPlaygroundClient(options: string | PlaygroundClientOpti
   return new HewPlaygroundClient(options);
 }
 
+/** What a test did, as plain text for a results panel. */
+export function describeTest(test: TestFinishedEvent): { message: string; output: string } {
+  const { report, reason } = test;
+  let message = '';
+  let output = test.output;
+  if (test.outcome === 'ignored') {
+    // The runner says just this when the test gives no reason.
+    message = reason === 'ignored' ? '' : reason ?? '';
+  } else if (test.outcome === 'failed') {
+    // The runner's own message goes on to name its scratch files and the
+    // command line that reproduces the failure.
+    const [headline = ''] = (test.message ?? '').split(/\n(?:\n|  at |test scratch: )/);
+    const site = report?.site;
+    const place = report?.message && site?.file.endsWith(`/${SOURCE_NAME}`)
+      ? `Line ${site.line}, column ${site.col}: `
+      : '';
+    message = place + (report?.message ?? headline);
+    // The program's own last words repeat the message.
+    const failure = output.lastIndexOf('hew: failure: ');
+    if (failure >= 0) output = output.slice(0, failure);
+  }
+  return { message: plainPaths(message), output: plainPaths(output) };
+}
+
+/** The server compiles the submitted source under this name. */
+const SOURCE_NAME = 'program.hew';
+
+/** Drop the server's temporary directory from paths to the submitted source. */
+function plainPaths(text: string): string {
+  return text.replace(/(?:\/[\w.-]+)+\/program\.hew\b/g, SOURCE_NAME);
+}
+
 function resolveFetch(): PlaygroundFetch {
   const globalFetch = (globalThis as unknown as GlobalRuntime).fetch;
   if (typeof globalFetch !== 'function') {
@@ -437,11 +537,11 @@ function normalizeRunRequest(
 function normalizeTestRequest(
   request: TestRequest | string,
   clientVersion: string | undefined,
-): { source: string; compiler_version?: string; list_only?: boolean; test?: string } {
+): { source: string; compiler_version?: string; list_only?: boolean; test?: string; seed?: string } {
   if (typeof request === 'string') {
     return clientVersion !== undefined ? { source: request, compiler_version: clientVersion } : { source: request };
   }
-  const body: { source: string; compiler_version?: string; list_only?: boolean; test?: string } = {
+  const body: { source: string; compiler_version?: string; list_only?: boolean; test?: string; seed?: string } = {
     source: request.source,
   };
   if (request.compiler_version === null) {
@@ -456,6 +556,9 @@ function normalizeTestRequest(
   }
   if (request.test !== undefined) {
     body.test = request.test;
+  }
+  if (request.seed !== undefined) {
+    body.seed = request.seed;
   }
   return body;
 }
@@ -632,7 +735,7 @@ function buildTestResponse(events: TestEvent[], listOnly: boolean): TestResponse
   const tests: TestFinishedEvent[] = [];
   let runFinished: TestRunFinishedEvent | undefined;
   let errorEvent: TestErrorEvent | undefined;
-  let hasCompileFailure = false;
+  let compileError: string | undefined;
   let hasExecutionEvents = false;
 
   for (const event of events) {
@@ -647,7 +750,7 @@ function buildTestResponse(events: TestEvent[], listOnly: boolean): TestResponse
       case 'file_compiled':
         hasExecutionEvents = true;
         if (!event.ok) {
-          hasCompileFailure = true;
+          compileError = plainPaths(event.diagnostics ?? 'Compilation failed without a diagnostic.');
         }
         break;
       case 'test_finished':
@@ -680,13 +783,14 @@ function buildTestResponse(events: TestEvent[], listOnly: boolean): TestResponse
   const ignored = runFinished ? runFinished.ignored : tests.filter((t) => t.outcome === 'ignored').length;
 
   return {
-    success: errorEvent === undefined && failed === 0 && !hasCompileFailure,
+    success: errorEvent === undefined && failed === 0 && compileError === undefined,
     events,
     discovered,
     tests,
     passed,
     failed,
     ignored,
+    ...(compileError !== undefined ? { compile_error: compileError } : {}),
     ...(errorEvent !== undefined ? { error: errorEvent.message } : {}),
   };
 }
