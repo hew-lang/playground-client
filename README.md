@@ -101,6 +101,8 @@ console.log(result.success ? result.stdout : result.failure);
 - A run repeats exactly: its clock is virtual and its randomness is seeded.
   Pass `seed` to change it, or `live: true` for the real clock and fresh
   randomness. `stdin` and `files` supply input, and `signal` stops a run.
+- `runCompiled({ runtime, program })` runs a module that was compiled ahead of
+  time, with the runtime it was built for, and never contacts the server.
 - `run()` throws when the server cannot be reached or refuses the request.
 
 `isNativeOnly(result)` tells a program that uses something browsers lack, such

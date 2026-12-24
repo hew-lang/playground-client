@@ -41,6 +41,13 @@ export type RunInWorker = (
   cancel: () => void;
 };
 
+/** A program that is already compiled, and the runtime it was linked against. */
+export interface CompiledProgram {
+  runtime: WebAssembly.Module;
+  program: WebAssembly.Module;
+  compilerVersion?: string;
+}
+
 export interface BrowserRunnerOptions {
   client: HewPlaygroundClient;
   /** `runInWorker` from `@hew-lang/wasm-host`. */
@@ -115,7 +122,7 @@ export class HewBrowserRunner {
    * run waits only for its compile. A failure here is left for `run` to report.
    */
   async prepare(compilerVersion?: string): Promise<void> {
-    this.startIdleWorker();
+    this.prepareWorker();
     try {
       await this.runtime(compilerVersion ?? (await this.client.listVersions()).default_version);
     } catch {
@@ -123,34 +130,57 @@ export class HewBrowserRunner {
     }
   }
 
+  /** Start a worker before the first run. Enough on its own for `runCompiled`. */
+  prepareWorker(): void {
+    if (this.idle) return;
+    const worker = this.createWorker();
+    this.idle = worker;
+    // A worker that could not load is replaced, so a later run tries again.
+    worker.addEventListener('error', () => {
+      if (this.idle === worker) this.idle = null;
+    }, { once: true });
+  }
+
   /** Throws when the server cannot be reached or refuses the request. */
   async run(source: string, options: BrowserRunOptions = {}): Promise<BrowserRunResult> {
-    const { signal, ...programOptions } = options;
+    const { signal } = options;
     if (signal?.aborted) return cancelled();
-    this.startIdleWorker();
-    const compiled = await this.client.compile(source);
-    const base = {
-      diagnostics: compiled.diagnostics,
-      ...(compiled.compiler_version === undefined ? {} : { compiler_version: compiled.compiler_version }),
+    this.prepareWorker();
+    const { success, module, compiler_version: compilerVersion, diagnostics, error } = await this.client.compile(source);
+    const known = {
+      diagnostics,
+      ...(compilerVersion === undefined ? {} : { compiler_version: compilerVersion }),
     };
-    if (signal?.aborted) return { ...cancelled(), ...base };
-    if (!compiled.success || compiled.module === undefined || compiled.compiler_version === undefined) {
-      const errors = compiled.diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+    if (signal?.aborted) return { ...cancelled(), ...known };
+    if (!success || module === undefined || compilerVersion === undefined) {
+      const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
       return {
-        ...base,
+        ...known,
         success: false,
         status: 'compile_error',
         stdout: '',
         stderr: '',
         exit_code: null,
-        failure: formatDiagnostics(errors) || compiled.error || 'Compilation failed without a diagnostic.',
+        failure: formatDiagnostics(errors) || error || 'Compilation failed without a diagnostic.',
       };
     }
-
     const [runtime, program] = await Promise.all([
-      this.runtime(compiled.compiler_version),
-      WebAssembly.compile(decodeBase64(compiled.module)),
+      this.runtime(compilerVersion),
+      WebAssembly.compile(decodeBase64(module)),
     ]);
+    return { ...await this.runCompiled({ runtime, program, compilerVersion }, options), diagnostics };
+  }
+
+  /** Run a module compiled ahead of time, without the server. */
+  async runCompiled(
+    { runtime, program, compilerVersion }: CompiledProgram,
+    options: BrowserRunOptions = {},
+  ): Promise<BrowserRunResult> {
+    const { signal, ...programOptions } = options;
+    const base = {
+      diagnostics: [],
+      ...(compilerVersion === undefined ? {} : { compiler_version: compilerVersion }),
+    };
     if (signal?.aborted) return { ...cancelled(), ...base };
 
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
@@ -182,7 +212,7 @@ export class HewBrowserRunner {
     } finally {
       signal?.removeEventListener('abort', cancel);
       worker.terminate();
-      this.startIdleWorker();
+      this.prepareWorker();
     }
   }
 
@@ -217,16 +247,6 @@ export class HewBrowserRunner {
       this.runtimes.set(version, runtime);
     }
     return runtime;
-  }
-
-  private startIdleWorker(): void {
-    if (this.idle) return;
-    const worker = this.createWorker();
-    this.idle = worker;
-    // A worker that could not load is replaced, so a later run tries again.
-    worker.addEventListener('error', () => {
-      if (this.idle === worker) this.idle = null;
-    }, { once: true });
   }
 
   private takeWorker(): Worker {

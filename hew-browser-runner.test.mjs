@@ -89,6 +89,20 @@ test('runs the compiled module with the runtime of the compiler that built it', 
   assert.equal(seen.options[0].timeLimitMs, 2_000);
 });
 
+test('runs a module compiled ahead of time without the server', async (t) => {
+  const { runner, seen } = harness(t);
+  const empty = new WebAssembly.Module(EMPTY_WASM);
+  runner.prepareWorker();
+  const result = await runner.runCompiled({ runtime: empty, program: empty, compilerVersion: '0.15.0' }, { stdin: 'in' });
+
+  assert.equal(result.status, 'ok');
+  assert.equal(result.compiler_version, '0.15.0');
+  assert.equal(seen.options[0].stdin, 'in');
+  assert.deepEqual([seen.requests, seen.runtimes], [[], []]);
+  // The prepared worker ran it, and another now waits for the next run.
+  assert.deepEqual([seen.started, seen.terminated], [2, 1]);
+});
+
 test('prepare downloads the runtime once, for every later run', async (t) => {
   const { runner, seen } = harness(t);
   await runner.prepare();
