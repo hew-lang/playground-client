@@ -501,6 +501,218 @@
         }
       }
     },
+    "/api/compile": {
+      "post": {
+        "tags": [
+          "execution"
+        ],
+        "operationId": "compileCode",
+        "summary": "Compile Hew source code to a wasm side module",
+        "description": "Builds the program without running it. The returned module links against the shared runtime of the same Hew release: run it with `GET /api/runtime/{version}` for the returned `compiler_version` and `@hew-lang/wasm-host`, which refuses a runtime that does not match. Needs compiler 0.15.0 or later. Compile errors return HTTP 200 with `success` false. Results are cached by compiler version and source. A request waits up to three seconds for the worker, then returns 429.",
+        "parameters": [
+          {
+            "name": "X-Hew-Version",
+            "in": "header",
+            "required": false,
+            "description": "Alternative version selector. The body field takes priority. Labels must exactly match a currently available worker compiler.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$",
+              "example": "0.14.0"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The compiler ran. `success` is false for compile errors and timeouts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileResponse"
+                },
+                "examples": {
+                  "success": {
+                    "value": {
+                      "success": true,
+                      "module": "AGFzbQEAAAA=",
+                      "diagnostics": [],
+                      "compiler_version": "0.15.0",
+                      "elapsed_ms": 240,
+                      "cached": false
+                    }
+                  },
+                  "compileError": {
+                    "value": {
+                      "success": false,
+                      "diagnostics": [
+                        {
+                          "code": "E_TYPE_MISMATCH",
+                          "severity": "error",
+                          "file": "program.hew",
+                          "span": {
+                            "start_line": 2,
+                            "start_col": 16,
+                            "end_line": 2,
+                            "end_col": 19,
+                            "start_byte": 27,
+                            "end_byte": 30
+                          },
+                          "message": "type mismatch: expected `i32`, found `string`",
+                          "notes": [],
+                          "help": [],
+                          "fixes": []
+                        }
+                      ],
+                      "compiler_version": "0.15.0",
+                      "elapsed_ms": 120,
+                      "cached": false
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`source` exceeded 64 KiB, or the selected compiler is not installed or cannot build side modules (`application/json`); or malformed JSON rejected by Axum (`text/plain` `JsonSyntaxError`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The total HTTP request body exceeded the Axum body limit before handler execution.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body did not carry an `application/json` content type.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Valid JSON failed `CompileRequest` deserialization (rejected by Axum `JsonDataError`).",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded, or the worker stayed busy for three seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No compatible sandbox worker is ready, or the worker failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runtime/{version}": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "operationId": "getRuntime",
+        "summary": "Download the runtime that compiled modules link against",
+        "description": "Returns the `hew_runtime.wasm` of an installed compiler that can build side modules. A page downloads it once per compiler version and reuses it for every program that version compiles.",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "description": "The `compiler_version` returned by `POST /api/compile`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0.15.0"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The runtime module. A release's runtime never changes, so the response is cacheable for good. It is Brotli-compressed when the request accepts that.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=31536000, immutable"
+              }
+            },
+            "content": {
+              "application/wasm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The compiler is not installed or cannot build side modules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No compatible sandbox worker is ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/examples": {
       "get": {
         "tags": [
@@ -732,6 +944,74 @@
   },
   "components": {
     "schemas": {
+      "CompileRequest": {
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Hew source code, at most 64 KiB."
+          },
+          "compiler_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Compiler version to use. When omitted or null, falls back to X-Hew-Version and then the newest installed compiler that can build side modules.",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$",
+            "example": "0.14.0"
+          }
+        }
+      },
+      "CompileResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "success",
+          "diagnostics",
+          "elapsed_ms",
+          "cached"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "Whether `module` is present."
+          },
+          "module": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "application/wasm",
+            "description": "The side module, at most 1 MiB decoded."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "The compiler's `hew build --format json` diagnostics: errors, up to 20, when compilation failed, and warnings either way. `file` is `program.hew` for the submitted source."
+          },
+          "error": {
+            "type": "string",
+            "description": "A failure that no diagnostic explains, such as a refusal, a timeout or a link error."
+          },
+          "compiler_version": {
+            "type": "string",
+            "description": "The compiler that was selected.",
+            "example": "0.14.0"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time spent compiling; 0 for a cached result."
+          },
+          "cached": {
+            "type": "boolean",
+            "description": "Whether an earlier request compiled the same source with the same compiler."
+          }
+        }
+      },
       "TestRequest": {
         "type": "object",
         "required": [
@@ -758,6 +1038,15 @@
             "maxLength": 128,
             "pattern": "^[A-Za-z0-9_]+$",
             "description": "Optional bare test identifier returned by discovery (max 128 ASCII alphanumeric or underscore characters; disallowed when `list_only` is true)."
+          },
+          "seed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]{1,20}$",
+            "example": "42",
+            "description": "Optional seed for every deterministic test, as a decimal 64-bit unsigned integer. Pass the `report.seed` of an earlier `test_finished` event to repeat that run; when omitted, each test gets a stable seed of its own. Disallowed when `list_only` is true."
           }
         }
       },
