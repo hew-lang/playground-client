@@ -13,6 +13,7 @@ import type {
   CompileDiagnostic,
   CompileDiagnosticSpan,
   HewPlaygroundClient,
+  ModuleFile,
 } from './hew-playground-client.js';
 
 /** The parts of `runInWorker` in `@hew-lang/wasm-host` that a run uses. */
@@ -48,6 +49,23 @@ export interface CompiledProgram {
   compilerVersion?: string;
 }
 
+export interface BrowserBuildOptions {
+  /** Modules that the source can import. */
+  modules?: ModuleFile[];
+}
+
+/** What the server made of a source. */
+export interface BrowserBuild {
+  /** Ready for `runCompiled`, or null when the source did not compile. */
+  program: CompiledProgram | null;
+  diagnostics: CompileDiagnostic[];
+  /** Paths of the `modules` that the program uses. */
+  used_files: string[];
+  compiler_version?: string;
+  /** Why there is no program, ready to show; empty when there is one. */
+  failure: string;
+}
+
 export interface BrowserRunnerOptions {
   client: HewPlaygroundClient;
   /** `runInWorker` from `@hew-lang/wasm-host`. */
@@ -63,7 +81,7 @@ export interface BrowserRunnerOptions {
 export interface BrowserRunOptions {
   /** Everything the program can read from standard input. */
   stdin?: string | Uint8Array;
-  /** Files in the program's working directory. */
+  /** Files in the program's working directory while it runs. */
   files?: Record<string, string | Uint8Array>;
   /** Seeds the program's randomness. Runs repeat exactly by default. */
   seed?: number;
@@ -142,18 +160,15 @@ export class HewBrowserRunner {
   }
 
   /** Throws when the server cannot be reached or refuses the request. */
-  async run(source: string, options: BrowserRunOptions = {}): Promise<BrowserRunResult> {
-    const { signal } = options;
+  async run(source: string, options: BrowserRunOptions & BrowserBuildOptions = {}): Promise<BrowserRunResult> {
+    const { modules: _modules, ...runOptions } = options;
+    const { signal } = runOptions;
     if (signal?.aborted) return cancelled();
     this.prepareWorker();
-    const { success, module, compiler_version: compilerVersion, diagnostics, error } = await this.client.compile(source);
-    const known = {
-      diagnostics,
-      ...(compilerVersion === undefined ? {} : { compiler_version: compilerVersion }),
-    };
+    const { program, diagnostics, failure, compiler_version } = await this.build(source, options);
+    const known = { diagnostics, ...(compiler_version === undefined ? {} : { compiler_version }) };
     if (signal?.aborted) return { ...cancelled(), ...known };
-    if (!success || module === undefined || compilerVersion === undefined) {
-      const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+    if (!program) {
       return {
         ...known,
         success: false,
@@ -161,6 +176,31 @@ export class HewBrowserRunner {
         stdout: '',
         stderr: '',
         exit_code: null,
+        failure,
+      };
+    }
+    return { ...await this.runCompiled(program, runOptions), diagnostics };
+  }
+
+  /**
+   * Compile a source without running it, to run the program several times with
+   * `runCompiled`. Throws when the server cannot be reached or refuses the
+   * request.
+   */
+  async build(source: string, { modules }: BrowserBuildOptions = {}): Promise<BrowserBuild> {
+    const {
+      success, module, compiler_version: compilerVersion, diagnostics, used_files, error,
+    } = await this.client.compile(modules ? { source, files: modules } : source);
+    const known = {
+      diagnostics,
+      used_files,
+      ...(compilerVersion === undefined ? {} : { compiler_version: compilerVersion }),
+    };
+    if (!success || module === undefined || compilerVersion === undefined) {
+      const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+      return {
+        ...known,
+        program: null,
         failure: formatDiagnostics(errors) || error || 'Compilation failed without a diagnostic.',
       };
     }
@@ -168,10 +208,10 @@ export class HewBrowserRunner {
       this.runtime(compilerVersion),
       WebAssembly.compile(decodeBase64(module)),
     ]);
-    return { ...await this.runCompiled({ runtime, program, compilerVersion }, options), diagnostics };
+    return { ...known, program: { runtime, program, compilerVersion }, failure: '' };
   }
 
-  /** Run a module compiled ahead of time, without the server. */
+  /** Run a module from `build`, or one compiled ahead of time, without the server. */
   async runCompiled(
     { runtime, program, compilerVersion }: CompiledProgram,
     options: BrowserRunOptions = {},

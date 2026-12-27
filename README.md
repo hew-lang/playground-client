@@ -101,7 +101,12 @@ console.log(result.success ? result.stdout : result.failure);
 - A run repeats exactly: its clock is virtual and its randomness is seeded.
   Pass `seed` to change it, or `live: true` for the real clock and fresh
   randomness. `stdin` and `files` supply input, and `signal` stops a run.
-- `runCompiled({ runtime, program })` runs a module that was compiled ahead of
+- `modules` are files the source can import: `{ path: 'user/nav.hew', source }`
+  is `user.nav`.
+- `build(source, { modules })` compiles without running. Pass its `program` to
+  `runCompiled` as often as needed, for instance with different `stdin`; its
+  `used_files` names the modules the program uses.
+- `runCompiled({ runtime, program })` also runs a module that was compiled ahead of
   time, with the runtime it was built for, and never contacts the server.
 - `run()` throws when the server cannot be reached or refuses the request.
 
@@ -235,7 +240,7 @@ The client mirrors the HTTP API with typed methods:
 The package exports these request/response types:
 
 - `ExecutionMode`, `RunRequest`, `RunResponse`
-- `CompileRequest`, `CompileResponse`, `CompileDiagnostic`, `CompileDiagnosticSpan`
+- `CompileRequest`, `CompileResponse`, `CompileDiagnostic`, `CompileDiagnosticSpan`, `ModuleFile`
 - `TestRequest`, `TestResponse`, `TestEvent`, `TestOutcome`, `TestReport`, `TestReportSite`, `TestReportAssertion`
 - `TestDiscoveredEvent`, `TestRunStartedEvent`, `TestFileCompiledEvent`, `TestStartedEvent`, `TestFinishedEvent`, `TestRunFinishedEvent`, `TestErrorEvent`
 - `Example`, `ExampleCapabilities`, `BrowserExampleCapability`, `WasiExampleCapability`

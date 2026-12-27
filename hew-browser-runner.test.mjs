@@ -10,6 +10,7 @@ const COMPILED = {
   success: true,
   module: Buffer.from(EMPTY_WASM).toString('base64'),
   diagnostics: [],
+  used_files: [],
   compiler_version: '0.15.0',
   elapsed_ms: 3,
   cached: false,
@@ -87,6 +88,18 @@ test('runs the compiled module with the runtime of the compiler that built it', 
   assert.equal(seen.options[0].stdin, 'in');
   assert.equal(seen.options[0].seed, 4);
   assert.equal(seen.options[0].timeLimitMs, 2_000);
+});
+
+test('builds a program with its modules once and runs it with different input', async (t) => {
+  const { runner, seen } = harness(t, { compiled: { ...COMPILED, used_files: ['user/nav.hew'] } });
+  const modules = [{ path: 'user/nav.hew', source: 'pub fn go() {}' }, { path: 'user/spare.hew', source: '' }];
+  const build = await runner.build('import user.nav;', { modules });
+  assert.deepEqual(build.used_files, ['user/nav.hew']);
+  assert.equal(build.failure, '');
+  for (const stdin of ['a', 'a\nb']) await runner.runCompiled(build.program, { stdin });
+
+  assert.deepEqual(seen.requests, [['https://playground.example/api/compile', { source: 'import user.nav;', files: modules }]]);
+  assert.deepEqual(seen.options.map(({ stdin }) => stdin), ['a', 'a\nb']);
 });
 
 test('runs a module compiled ahead of time without the server', async (t) => {

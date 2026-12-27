@@ -28,8 +28,17 @@ export interface RunResponse {
   execution_mode?: 'native';
 }
 
+/** A module beside the submitted source. */
+export interface ModuleFile {
+  /** Relative path: `user/nav.hew` is imported as `user.nav`. */
+  path: string;
+  source: string;
+}
+
 export interface CompileRequest {
   source: string;
+  /** Modules that `source` can import. */
+  files?: ModuleFile[];
   /** Request a specific compiler version, 0.15.0 or later. Overrides the
    *  client-wide `compilerVersion`. Pass `null` to select the newest compiler
    *  that can build browser modules even when the client pins a version. */
@@ -50,7 +59,7 @@ export interface CompileDiagnosticSpan {
 export interface CompileDiagnostic {
   code: string;
   severity: 'error' | 'warning';
-  /** `program.hew` for the submitted source. */
+  /** `program.hew` for the submitted source, or the path of one of `files`. */
   file: string;
   span: CompileDiagnosticSpan;
   message: string;
@@ -67,6 +76,9 @@ export interface CompileResponse {
   module?: string;
   /** Errors when compilation failed, and warnings either way. */
   diagnostics: CompileDiagnostic[];
+  /** Paths of the request's `files` that the program uses; empty when it did
+   *  not compile. */
+  used_files: string[];
   /** A failure that no diagnostic explains, such as a timeout. */
   error?: string;
   compiler_version?: string;
@@ -356,7 +368,7 @@ export class HewPlaygroundClient {
     const { source, compiler_version } = normalizeRunRequest(request, this.compilerVersion);
     return this.requestJson<CompileResponse>('POST /api/compile', '/api/compile', {
       method: 'POST',
-      body: JSON.stringify({ source, compiler_version }),
+      body: JSON.stringify({ source, files: typeof request === 'string' ? undefined : request.files, compiler_version }),
     });
   }
 
