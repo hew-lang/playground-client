@@ -116,6 +116,48 @@ as sockets, from one with a mistake; offer `client.run()` for it.
 Without the runner, `client.compile(source)` returns the module and
 `client.runtimeUrl(version)` the address of the runtime it needs.
 
+### Compile in the page
+
+With `@hew-lang/browser-compiler` 0.16.0 or later the page compiles too, and
+sends no program to a server. Pass a `BrowserCompiler` to the runner in place of
+the client; everything else stays the same:
+
+```ts
+import compilerUrl from '@hew-lang/browser-compiler/compiler.wasm?url'; // Vite
+import runtimeUrl from '@hew-lang/browser-compiler/hew_runtime.wasm?url';
+import CompilerWorker from '@hew-lang/playground-client/compiler-worker?worker';
+import { BrowserCompiler } from '@hew-lang/playground-client/compiler';
+
+const module = WebAssembly.compileStreaming(fetch(compilerUrl));
+const compiler = new BrowserCompiler({
+  module: () => module,
+  runtimeUrl,
+  compilerVersion: '0.16.0',
+  createWorker: () => new CompilerWorker(),
+});
+const runner = new HewBrowserRunner({ client: compiler, runInWorker, createWorker });
+void runner.prepare(); // also starts the compiler
+```
+
+- The download is about 5 MB. The same module has the editor functions of
+  `@hew-lang/wasm`: pass it to the initializer of `@hew-lang/browser-compiler`
+  and the page loads one module for both.
+- `run()` and `build()` throw `CompilerUnavailableError` when the compiler
+  cannot start or stops on its own. The next call starts it again.
+- For a program that a browser cannot build, `isNativeOnly(result)` is true.
+  Say that the code will go to the server before you offer `client.run()`.
+- `compiler.stop()` gives back the compiler's memory, for instance when a phone
+  app goes to the background. The next run starts it again.
+- Set `worker: { format: 'es' }` in a Vite configuration.
+- Without a bundler, write the module worker yourself, with relative imports,
+  because a worker does not use the page's import map:
+
+  ```js
+  import init, { Compiler } from './hew_browser_compiler.js';
+  import { serveCompiler } from './hew-compiler-service.js';
+  serveCompiler({ init, Compiler });
+  ```
+
 ### Develop against a local compiler
 
 `npx hew-playground-dev-server --hew /path/to/hew` serves the compile, runtime,

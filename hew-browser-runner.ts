@@ -1,9 +1,10 @@
 /**
  * Runs Hew programs in the page.
  *
- * The playground server compiles the source to a small WebAssembly module, and
- * the page runs that module on a worker against the Hew runtime of the same
- * compiler version. The program never runs on the server.
+ * The playground server, or a `BrowserCompiler` in the page, compiles the source
+ * to a small WebAssembly module, and the page runs that module on a worker
+ * against the Hew runtime of the same compiler version. The program never runs
+ * on the server.
  *
  * `@hew-lang/wasm-host` supplies the worker and `runInWorker`; pass both in,
  * because how a worker script is loaded depends on the page's bundler.
@@ -66,8 +67,13 @@ export interface BrowserBuild {
   failure: string;
 }
 
+/** What the runner needs to turn a source into a module. */
+export type ProgramCompiler = Pick<HewPlaygroundClient, 'compile' | 'runtimeUrl' | 'listVersions'>;
+
 export interface BrowserRunnerOptions {
-  client: HewPlaygroundClient;
+  /** Compiles programs: a playground client, or a `BrowserCompiler` to do it in
+   *  the page. */
+  client: ProgramCompiler;
   /** `runInWorker` from `@hew-lang/wasm-host`. */
   runInWorker: RunInWorker;
   /** Starts a worker from `@hew-lang/wasm-host/worker`. */
@@ -118,7 +124,7 @@ const DEFAULT_TIME_LIMIT_MS = 10_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 export class HewBrowserRunner {
-  private readonly client: HewPlaygroundClient;
+  private readonly client: ProgramCompiler;
   private readonly runInWorker: RunInWorker;
   private readonly createWorker: () => Worker;
   private readonly timeLimitMs: number;
@@ -345,7 +351,7 @@ export function isNativeOnly({ status, diagnostics }: Pick<BrowserRunResult, 'st
   const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
   return status === 'compile_error'
     && errors.length > 0
-    && errors.every((diagnostic) => diagnostic.code === 'E_TARGET_UNSUPPORTED');
+    && errors.every(({ code, channel }) => code === 'E_TARGET_UNSUPPORTED' || channel === 'limitation');
 }
 
 /** Plain text for an output panel; the caller escapes it for HTML. */

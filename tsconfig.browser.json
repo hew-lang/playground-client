@@ -16,6 +16,9 @@
     "skipLibCheck": false
   },
   "include": [
-    "hew-browser-runner.ts"
+    "hew-browser-runner.ts",
+    "hew-browser-compiler.ts",
+    "hew-compiler-worker.ts",
+    "browser-compiler-package.d.ts"
   ]
 }
