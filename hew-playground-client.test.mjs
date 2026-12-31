@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { HewPlaygroundClient, PlaygroundApiError } from './dist/hew-playground-client.js';
+import { describeTest, HewPlaygroundClient, PlaygroundApiError } from './dist/hew-playground-client.js';
 
 function mockJsonResponse(body, status = 200, statusText = 'OK') {
   return {
@@ -1003,4 +1003,78 @@ test('health accepts empty 200 readiness responses and throws PlaygroundApiError
     () => unavailableClient.health(),
     (error) => error instanceof PlaygroundApiError && error.status === 503,
   );
+});
+
+test('compile sends the source and version, and names the matching runtime', async () => {
+  const requests = [];
+  const client = new HewPlaygroundClient({
+    baseUrl: 'https://playground.example',
+    compilerVersion: '0.15.0',
+    fetch: async (url, init) => {
+      requests.push([url, JSON.parse(init.body)]);
+      return mockJsonResponse({ success: true, module: 'AGFzbQ==', diagnostics: [], compiler_version: '0.15.0', elapsed_ms: 2, cached: false });
+    },
+  });
+  const compiled = await client.compile('fn main() {}');
+  await client.compile({ source: 'fn main() {}', compiler_version: null });
+  assert.equal(compiled.module, 'AGFzbQ==');
+  assert.deepEqual(requests, [
+    ['https://playground.example/api/compile', { source: 'fn main() {}', compiler_version: '0.15.0' }],
+    ['https://playground.example/api/compile', { source: 'fn main() {}' }],
+  ]);
+  assert.equal(client.runtimeUrl(compiled.compiler_version), 'https://playground.example/api/runtime/0.15.0');
+});
+
+test('test forwards a seed as the exact decimal string', async () => {
+  let body;
+  const client = new HewPlaygroundClient({
+    baseUrl: 'https://playground.example',
+    fetch: async (_url, init) => {
+      body = JSON.parse(init.body);
+      return mockNdjsonResponse([{ event: 'run_finished', passed: 1, failed: 0, ignored: 0 }]);
+    },
+  });
+  await client.test({ source: '', test: 'ok', seed: '18446744073709551615' });
+  assert.deepEqual(body, { source: '', test: 'ok', seed: '18446744073709551615' });
+});
+
+test('describeTest keeps what failed and drops the runner scratch details', () => {
+  const file = '/tmp/hew-test-Ab1/program.hew';
+  const tail = `\n  at ${file}:2:5\ntest scratch: /tmp/x\nschedule fifo, seed 0x7\nreproduce: hew test ${file}`;
+  const finished = (overrides) => ({
+    event: 'test_finished', identity: 'program.hew::t', selector: `${file}::t`, outcome: 'failed',
+    kind: null, message: null, reason: null, duration_ms: 1, output: '', report: null, ...overrides,
+  });
+  const site = { file, line: 2, col: 5 };
+  for (const [event, message] of [
+    [{ outcome: 'passed' }, ''],
+    [{ outcome: 'ignored', reason: 'ignored' }, ''],
+    [{ outcome: 'ignored', reason: 'slow' }, 'slow'],
+    [{ message: `assertion failed: 1 == 2\n  left: 1\n right: 2${tail}`, report: { message: 'assertion failed: 1 == 2\n  left: 1\n right: 2', site } },
+      'Line 2, column 5: assertion failed: 1 == 2\n  left: 1\n right: 2'],
+    [{ message: `hew: failure: DivideByZero (202) at ${file}:2:5\n${tail}`, report: { message: null, site } },
+      'hew: failure: DivideByZero (202) at program.hew:2:5'],
+    [{ message: 'bad: no', report: { message: 'bad: no', site: { file: '/opt/std/result.hew', line: 77, col: 30 } } }, 'bad: no'],
+    [{ message: 'test timed out after 20ms\ntest scratch: /tmp/x' }, 'test timed out after 20ms'],
+  ]) {
+    assert.equal(describeTest(finished(event)).message, message);
+  }
+  const output = `x\nhew: failure: UserPanic (212) at ${file}:2:5: bad\n`;
+  assert.equal(describeTest(finished({ output })).output, 'x\n');
+  // An expected fault explains why the test passed.
+  assert.equal(describeTest(finished({ output, outcome: 'passed' })).output, 'x\nhew: failure: UserPanic (212) at program.hew:2:5: bad\n');
+});
+
+test('test reports a source that does not compile', async () => {
+  const client = new HewPlaygroundClient({
+    baseUrl: 'https://playground.example',
+    fetch: async () => mockNdjsonResponse([
+      { event: 'run_started', tests: 1 },
+      { event: 'file_compiled', file: '/tmp/a/program.hew', ok: false, tests: ['a'], diagnostics: '/tmp/a/program.hew:1:18: error[E_X]: undefined' },
+      { event: 'run_finished', passed: 0, failed: 1, ignored: 0 },
+    ]),
+  });
+  const response = await client.test('bad');
+  assert.equal(response.success, false);
+  assert.equal(response.compile_error, 'program.hew:1:18: error[E_X]: undefined');
 });
