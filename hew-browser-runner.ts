@@ -1,9 +1,10 @@
 /**
  * Runs Hew programs in the page.
  *
- * The playground server compiles the source to a small WebAssembly module, and
- * the page runs that module on a worker against the Hew runtime of the same
- * compiler version. The program never runs on the server.
+ * The playground server, or a `BrowserCompiler` in the page, compiles the source
+ * to a small WebAssembly module, and the page runs that module on a worker
+ * against the Hew runtime of the same compiler version. The program never runs
+ * on the server.
  *
  * `@hew-lang/wasm-host` supplies the worker and `runInWorker`; pass both in,
  * because how a worker script is loaded depends on the page's bundler.
@@ -12,6 +13,8 @@
 import type {
   CompileDiagnostic,
   CompileDiagnosticSpan,
+  CompileRequest,
+  CompileResponse,
   HewPlaygroundClient,
   ModuleFile,
 } from './hew-playground-client.js';
@@ -32,6 +35,7 @@ export type RunInWorker = (
   sinks: {
     stdout: (bytes: Uint8Array) => void;
     stderr: (bytes: Uint8Array) => void;
+    onListen?: (port: number, open: boolean) => void;
   },
 ) => {
   result: Promise<{
@@ -39,8 +43,36 @@ export type RunInWorker = (
     exitCode: number | null;
     error?: string;
   }>;
+  /** `@hew-lang/wasm-host` has this from 0.16.0. */
+  request?: SendRequest;
   cancel: () => void;
 };
+
+export interface ProgramRequest {
+  /** A port the program listens on. */
+  port: number;
+  method?: string;
+  /** Path and query. */
+  target?: string;
+  headers?: [name: string, value: string][];
+  body?: Uint8Array | string;
+}
+
+export interface ProgramAnswer {
+  status: number;
+  headers: [name: string, value: string][];
+}
+
+/** Sends an HTTP request to the running program. */
+export type SendRequest = (
+  request: ProgramRequest,
+  options?: {
+    onHead?: (head: ProgramAnswer) => void;
+    /** Receives the body as it arrives; the answer's `body` is then empty. */
+    onChunk?: (bytes: Uint8Array) => void;
+    signal?: AbortSignal;
+  },
+) => Promise<ProgramAnswer & { body: Uint8Array }>;
 
 /** A program that is already compiled, and the runtime it was linked against. */
 export interface CompiledProgram {
@@ -66,8 +98,23 @@ export interface BrowserBuild {
   failure: string;
 }
 
+/** What the runner uses of a compile's answer. */
+export type CompiledSource = Pick<
+  CompileResponse, 'success' | 'diagnostics' | 'used_files' | 'compiler_version' | 'error'
+> & {
+  /** The module's bytes, or their base64 text. */
+  module?: string | Uint8Array;
+};
+
+/** What the runner needs to turn a source into a module. */
+export type ProgramCompiler = Pick<HewPlaygroundClient, 'runtimeUrl' | 'listVersions'> & {
+  compile(request: CompileRequest | string): Promise<CompiledSource>;
+};
+
 export interface BrowserRunnerOptions {
-  client: HewPlaygroundClient;
+  /** Compiles programs: a playground client, or a `BrowserCompiler` to do it in
+   *  the page. */
+  client: ProgramCompiler;
   /** `runInWorker` from `@hew-lang/wasm-host`. */
   runInWorker: RunInWorker;
   /** Starts a worker from `@hew-lang/wasm-host/worker`. */
@@ -87,6 +134,12 @@ export interface BrowserRunOptions {
   seed?: number;
   /** Use the real clock and fresh randomness, so runs differ. */
   live?: boolean;
+  /** Receives the output as the program prints it. */
+  onOutput?: (text: string, stream: 'stdout' | 'stderr') => void;
+  /** Called with the ports that the program listens on whenever they change.
+   *  `send` answers from the program itself, and nothing leaves the page. Needs
+   *  `@hew-lang/wasm-host` 0.16.0. */
+  onListen?: (ports: number[], send: SendRequest) => void;
   /** Stops the run and settles it with status `cancelled`. */
   signal?: AbortSignal;
 }
@@ -118,7 +171,7 @@ const DEFAULT_TIME_LIMIT_MS = 10_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 export class HewBrowserRunner {
-  private readonly client: HewPlaygroundClient;
+  private readonly client: ProgramCompiler;
   private readonly runInWorker: RunInWorker;
   private readonly createWorker: () => Worker;
   private readonly timeLimitMs: number;
@@ -206,7 +259,7 @@ export class HewBrowserRunner {
     }
     const [runtime, program] = await Promise.all([
       this.runtime(compilerVersion),
-      WebAssembly.compile(decodeBase64(module)),
+      WebAssembly.compile(typeof module === 'string' ? decodeBase64(module) : module as BufferSource),
     ]);
     return { ...known, program: { runtime, program, compilerVersion }, failure: '' };
   }
@@ -216,7 +269,7 @@ export class HewBrowserRunner {
     { runtime, program, compilerVersion }: CompiledProgram,
     options: BrowserRunOptions = {},
   ): Promise<BrowserRunResult> {
-    const { signal, ...programOptions } = options;
+    const { signal, onOutput, onListen, ...programOptions } = options;
     const base = {
       diagnostics: [],
       ...(compilerVersion === undefined ? {} : { compiler_version: compilerVersion }),
@@ -225,20 +278,31 @@ export class HewBrowserRunner {
 
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
     const output = { stdout: '', stderr: '' };
+    const print = (stream: 'stdout' | 'stderr', text: string) => {
+      output[stream] += text;
+      if (text) onOutput?.(text, stream);
+    };
+    const ports = new Set<number>();
     const worker = this.takeWorker();
-    const { result, cancel } = this.runInWorker(
+    const { result, request, cancel } = this.runInWorker(
       worker,
       { ...programOptions, runtime, program, timeLimitMs: this.timeLimitMs, maxOutputBytes: this.maxOutputBytes },
       {
-        stdout: (bytes) => { output.stdout += decoders.stdout.decode(bytes, { stream: true }); },
-        stderr: (bytes) => { output.stderr += decoders.stderr.decode(bytes, { stream: true }); },
+        stdout: (bytes) => print('stdout', decoders.stdout.decode(bytes, { stream: true })),
+        stderr: (bytes) => print('stderr', decoders.stderr.decode(bytes, { stream: true })),
+        onListen: (port, open) => {
+          if (open) ports.add(port);
+          else ports.delete(port);
+          onListen?.([...ports], request!);
+        },
       },
     );
     signal?.addEventListener('abort', cancel, { once: true });
     try {
       const { status: hostStatus, exitCode, error } = await result;
-      const stdout = output.stdout + decoders.stdout.decode();
-      const stderr = output.stderr + decoders.stderr.decode();
+      print('stdout', decoders.stdout.decode());
+      print('stderr', decoders.stderr.decode());
+      const { stdout, stderr } = output;
       const status = runStatus(hostStatus, exitCode, error);
       return {
         ...base,
@@ -345,7 +409,7 @@ export function isNativeOnly({ status, diagnostics }: Pick<BrowserRunResult, 'st
   const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
   return status === 'compile_error'
     && errors.length > 0
-    && errors.every((diagnostic) => diagnostic.code === 'E_TARGET_UNSUPPORTED');
+    && errors.every(({ code, channel }) => code === 'E_TARGET_UNSUPPORTED' || channel === 'limitation');
 }
 
 /** Plain text for an output panel; the caller escapes it for HTML. */

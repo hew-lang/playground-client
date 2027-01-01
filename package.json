@@ -1,6 +1,6 @@
 {
   "name": "@hew-lang/playground-client",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "TypeScript client for the Hew Playground API.",
   "author": "Stephen Olesen",
   "type": "module",
@@ -15,6 +15,14 @@
     "./browser": {
       "types": "./dist/hew-browser-runner.d.ts",
       "import": "./dist/hew-browser-runner.js"
+    },
+    "./compiler": {
+      "types": "./dist/hew-browser-compiler.d.ts",
+      "import": "./dist/hew-browser-compiler.js"
+    },
+    "./compiler-service": {
+      "types": "./dist/hew-compiler-service.d.ts",
+      "import": "./dist/hew-compiler-service.js"
     }
   },
   "bin": {
@@ -26,6 +34,8 @@
     "README.md",
     "hew-playground-client.ts",
     "hew-browser-runner.ts",
+    "hew-browser-compiler.ts",
+    "hew-compiler-service.ts",
     "openapi.json"
   ],
   "scripts": {
@@ -33,7 +43,7 @@
     "build:sdk": "tsc -p tsconfig.sdk.json && tsc -p tsconfig.browser.json",
     "typecheck:sdk": "tsc --noEmit -p tsconfig.sdk.json && tsc --noEmit -p tsconfig.browser.json",
     "typecheck:sdk:consumer": "npm run build:sdk && tsc --noEmit -p tsconfig.sdk-consumer.json",
-    "test:sdk": "npm run build:sdk && node --test hew-playground-client.test.mjs hew-browser-runner.test.mjs && tsc --noEmit -p tsconfig.sdk-consumer.json",
+    "test:sdk": "npm run build:sdk && node --test hew-playground-client.test.mjs hew-browser-runner.test.mjs hew-browser-compiler.test.mjs && tsc --noEmit -p tsconfig.sdk-consumer.json",
     "prepack": "npm run clean:sdk && npm run build:sdk"
   },
   "publishConfig": {

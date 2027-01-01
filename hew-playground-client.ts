@@ -483,7 +483,7 @@ export function describeTest(test: TestFinishedEvent): { message: string; output
     // command line that reproduces the failure.
     const [headline = ''] = (test.message ?? '').split(/\n(?:\n|  at |test scratch: )/);
     const site = report?.site;
-    const place = report?.message && site?.file.endsWith(`/${SOURCE_NAME}`)
+    const place = report?.message && (site?.file === SOURCE_NAME || site?.file.endsWith(`/${SOURCE_NAME}`))
       ? `Line ${site.line}, column ${site.col}: `
       : '';
     message = place + (report?.message ?? headline);
