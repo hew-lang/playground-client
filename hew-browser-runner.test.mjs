@@ -201,6 +201,32 @@ test('aborting stops the program and its worker', async (t) => {
   assert.equal(seen.requests.length, 1);
 });
 
+test('a program can be used while it runs', async (t) => {
+  const finish = Promise.withResolvers();
+  const { runner } = harness(t, {
+    program: async ({ stdout, onListen }) => {
+      await null; // a worker's messages come later
+      stdout(bytes('é\n').subarray(0, 1));
+      stdout(bytes('é\n').subarray(1));
+      onListen(8080, true);
+      onListen(9090, true);
+      onListen(8080, false);
+      await finish.promise;
+      return { status: 'exited', exitCode: 0 };
+    },
+  });
+  const output = [];
+  const ports = [];
+  const result = runner.run('serve', {
+    onOutput: (text, stream) => output.push([stream, text]),
+    onListen: (open) => { ports.push(open); if (ports.length === 3) finish.resolve(); },
+  });
+  await finish.promise;
+  assert.deepEqual(output, [['stdout', 'é\n']]);
+  assert.deepEqual(ports, [[8080], [8080, 9090], [9090]]);
+  assert.equal((await result).stdout, 'é\n');
+});
+
 test('diagnostics carry their place, notes and help', () => {
   const elsewhere = { ...diagnostic().span, start_line: 7 };
   assert.equal(formatDiagnostics([

@@ -111,10 +111,88 @@ console.log(result.success ? result.stdout : result.failure);
 - `run()` throws when the server cannot be reached or refuses the request.
 
 `isNativeOnly(result)` tells a program that uses something browsers lack, such
-as sockets, from one with a mistake; offer `client.run()` for it.
+as sockets, from one with a mistake.
 
 Without the runner, `client.compile(source)` returns the module and
 `client.runtimeUrl(version)` the address of the runtime it needs.
+
+### Compile in the page
+
+With `@hew-lang/browser-compiler` and `@hew-lang/wasm-host` 0.16.0 or later the
+page compiles too, and sends no program to a server. One background worker
+compiles, runs tests and answers the editor. Write that worker, `compiler.worker.ts`:
+
+```ts
+import init, * as compiler from '@hew-lang/browser-compiler';
+import compilerUrl from '@hew-lang/browser-compiler/compiler.wasm?url'; // Vite
+import { runInWorker } from '@hew-lang/wasm-host';
+import HostWorker from '@hew-lang/wasm-host/worker?worker';
+import { serveCompiler } from '@hew-lang/playground-client/compiler-service';
+
+serveCompiler({
+  compiler,
+  init: () => init({ module_or_path: compilerUrl }),
+  runInWorker,
+  createWorker: () => new HostWorker(),
+});
+```
+
+Then pass a `BrowserCompiler` to the runner in place of the client:
+
+```ts
+import runtimeUrl from '@hew-lang/browser-compiler/hew_runtime.wasm?url';
+import { BrowserCompiler } from '@hew-lang/playground-client/compiler';
+import CompilerWorker from './compiler.worker?worker';
+
+const compiler = new BrowserCompiler({
+  createWorker: () => new CompilerWorker(),
+  runtimeUrl,
+  compilerVersion: '0.16.0',
+});
+const runner = new HewBrowserRunner({ client: compiler, runInWorker, createWorker });
+void runner.prepare(); // also starts the compiler
+
+const { tests, failure } = await compiler.test({ source });
+const hover = await compiler.editor('hover', source, byteOffset);
+```
+
+- The download is about 5 MB.
+- `test()` takes `test` and `seed` to repeat one test, and its `onTest` and
+  `signal` options follow and stop the run. `describeTest` explains a result.
+- `editor()` calls an editor function of the compiler package and parses its
+  JSON. Positions are UTF-8 byte offsets.
+- All of them throw `CompilerUnavailableError` when the compiler cannot start or
+  stops on its own. The next call starts it again.
+- For a program that a browser cannot build, such as one that opens sockets,
+  `isNativeOnly(result)` is true.
+- `compiler.stop()` gives back the compiler's memory, for instance when a phone
+  app goes to the background. The next call starts it again.
+- Set `worker: { format: 'es' }` in a Vite configuration.
+- Without a bundler, use relative imports in the worker, because a worker does
+  not use the page's import map.
+
+### Use a program while it runs
+
+`onOutput` receives the output as the program prints it. A program that serves
+HTTP calls `onListen` with its ports and a function that sends it a request:
+
+```ts
+const controller = new AbortController();
+await runner.run(source, {
+  signal: controller.signal,
+  onOutput: (text) => show(text),
+  onListen: async ([port], send) => {
+    if (port === undefined) return;
+    const { status, body } = await send({ port, method: 'GET', target: '/' });
+    console.log(status, new TextDecoder().decode(body));
+  },
+});
+```
+
+The request goes to the program itself and nothing leaves the page. Time that a
+program spends waiting for requests does not count towards its limit, so it runs
+until `controller.abort()`. Serving HTTP needs Chrome or Edge 137, Firefox 153 or
+Safari 27; `supportsHttp` of `@hew-lang/wasm-host` tells.
 
 ### Develop against a local compiler
 
